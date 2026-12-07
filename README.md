@@ -28,28 +28,35 @@ MCP Tool Harness 是面向企业内部 Agent 工具接入的治理网关。轻�
 
 ## 架构路径
 
+零配置 SDK、`POST /tools/{name}/invoke` 和 `POST /mcp` 进入同一个 `core.gateway.ToolGateway`。`http` 与 `https` 不是独立下游执行器，它们和 `streamable_http` 一样由 `MCPClient.from_streamable_http` 承载 MCP。远程工具仍只走 stdio、SSE 和 streamable HTTP。
+
 ```mermaid
 flowchart LR
-    Agent["Agent / LLM Framework"] --> Adapter["Framework Adapters"]
-    Adapter --> Gateway["ToolGateway"]
-    Gateway --> Validate["Schema Validation"]
-    Gateway --> Security["PolicyAwareSecurity"]
-    Gateway --> Runtime["Rate Limit / Timeout / Circuit / Idempotency"]
-    Runtime --> MCP["MCP Client Router"]
-    MCP --> Local["Local Function Tool"]
-    MCP --> Remote["Remote MCP Server"]
-    Gateway --> Audit["Audit / Metrics"]
-    Config["YAML / Config Center"] --> Registry["Registry"]
-    Registry --> Security
-    Registry --> Gateway
+    SDK["In-process SDK"] --> Shell["server.ToolGateway"]
+    REST["POST /tools/name/invoke"] --> Shell
+    MCPEntry["POST /mcp"] --> Shell
+    Shell --> Core["core.ToolGateway"]
+    Core --> Schema["Schema validation"]
+    Schema --> Limit["Rate limit"]
+    Limit --> Policy["Policy and approval"]
+    Policy --> Idem["Idempotency"]
+    Idem --> Protect["Timeout and circuit"]
+    Protect --> MCP["MCP client"]
+    MCP --> Local["InMemoryTransport local function"]
+    MCP --> Stdio["stdio"]
+    MCP --> SSE["SSE"]
+    MCP --> HTTPS["HTTPS streamable HTTP"]
+    Core --> Audit["Audit and metrics"]
 ```
 
 核心调用链路：
 
-1. 先做本地 schema 校验，非法参数不打到下游。
-2. 再做限流、权限、风险和审批判断。
-3. 通过超时、熔断和幂等保护真实工具调用。
-4. 调用结果归一为 `ToolResult`，并写入指标与审计。
+1. 先做本地 schema 校验。非法参数不打到下游，也不计入熔断。
+2. 再做限流。零配置仍用固定窗口，企业路径仍用 `PolicyAwareRateLimiter`，两套限流不合并。
+3. 再做策略判断和审批。权限拒绝和审批要求不计入熔断。
+4. 再检查显式幂等键。未提供 key 的调用不去重。
+5. 用超时和熔断保护 MCP 调用。本地函数经 `InMemoryTransport`，远程只走 stdio、SSE、streamable HTTP。
+6. 结果归一后写指标和审计。审计失败不改变工具结果。
 
 ## 安装
 

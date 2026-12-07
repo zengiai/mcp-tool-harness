@@ -19,7 +19,7 @@ from mcp_tool_harness.observability.metrics import (
     summarize_tool_call_metrics,
 )
 
-from .approval import ALLOW, DENY, REQUIRES_APPROVAL, ApprovalPolicy
+from .approval import ApprovalPolicy
 from .registry_api import RegisteredTool, ToolRegistry
 
 try:  # FastAPI is optional for SDK users that only need the in-process gateway.
@@ -170,7 +170,11 @@ class CircuitBreaker:
 
 
 class ToolGateway:
-    """Single-process gateway used by SDK tests and optional HTTP endpoints."""
+    """Single-process gateway used by SDK tests and optional HTTP endpoints.
+
+    Calls enter ``core.gateway.ToolGateway``. This shell keeps the SDK response,
+    error types, fixed-window limiter, circuit breaker, and approval policy.
+    """
 
     def __init__(
         self,
@@ -196,9 +200,25 @@ class ToolGateway:
             time_func=time_func,
         )
         self._idempotency_cache: dict[str, tuple[str, InvocationResponse]] = {}
+        from .core_bridge import attach_zero_config_core
+
+        attach_zero_config_core(self)
 
     def register_tool(self, name: str, handler: Callable[..., Any], **metadata: Any) -> RegisteredTool:
-        return self.registry.register(name, handler, **metadata)
+        replace = bool(metadata.get("replace", False))
+        registered = self.registry.register(name, handler, **metadata)
+        from .core_bridge import publish_local_tool
+
+        try:
+            publish_local_tool(self, registered, replace=replace)
+        except Exception:
+            if not replace:
+                try:
+                    self.registry.unregister(name)
+                except KeyError:
+                    pass
+            raise
+        return registered
 
     def invoke(
         self,
@@ -228,83 +248,19 @@ class ToolGateway:
         idempotency_key: str | None = None,
         request_id: str | None = None,
     ) -> InvocationResponse:
-        args = dict(arguments or {})
-        registered = self._get_tool(tool_name)
-        _validate_input_schema(registered.metadata.input_schema, args)
-        self._enforce_approval(tool_name, principal, args)
+        from .core_bridge import invoke_through_core
 
-        fingerprint = _fingerprint(tool_name, args, principal)
-        if idempotency_key is not None:
-            cached = self._idempotency_cache.get(idempotency_key)
-            if cached is not None:
-                cached_fingerprint, cached_response = cached
-                if cached_fingerprint != fingerprint:
-                    raise IdempotencyConflictError("idempotency key reused with different request data")
-                return InvocationResponse(
-                    status=cached_response.status,
-                    tool_name=cached_response.tool_name,
-                    result=cached_response.result,
-                    error=cached_response.error,
-                    approval_id=cached_response.approval_id,
-                    cached=True,
-                    request_id=request_id or cached_response.request_id,
-                )
-
-        limit = registered.metadata.rate_limit_per_minute
-        if limit is None:
-            limit = self.default_rate_limit_per_minute
-        if limit is not None:
-            self.rate_limiter.check(_limit_key(tool_name, principal), limit)
-
-        timeout_ms = registered.metadata.timeout_ms or self.default_timeout_ms
-        self.circuit_breaker.before_call(tool_name)
-        try:
-            result = await _call_handler(registered.handler, args, timeout_ms)
-        except ToolTimeoutError:
-            self.circuit_breaker.record_failure(tool_name)
-            raise
-        except Exception as exc:  # noqa: BLE001 - handlers are user code boundaries.
-            self.circuit_breaker.record_failure(tool_name)
-            raise ToolExecutionError(f"tool '{tool_name}' failed: {exc}") from exc
-
-        self.circuit_breaker.record_success(tool_name)
-        response = InvocationResponse(
-            status="success",
-            tool_name=tool_name,
-            result=result,
+        return await invoke_through_core(
+            self,
+            tool_name,
+            arguments,
+            principal=principal,
+            idempotency_key=idempotency_key,
             request_id=request_id,
         )
-        if idempotency_key is not None:
-            self._idempotency_cache[idempotency_key] = (fingerprint, response)
-        return response
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [metadata.to_dict() for metadata in self.registry.list()]
-
-    def _get_tool(self, tool_name: str) -> RegisteredTool:
-        try:
-            return self.registry.get(tool_name)
-        except KeyError as exc:
-            raise ToolNotFoundError(f"tool '{tool_name}' is not registered") from exc
-
-    def _enforce_approval(
-        self,
-        tool_name: str,
-        principal: str | Mapping[str, Any] | None,
-        arguments: Mapping[str, Any],
-    ) -> None:
-        decision = self.approval_policy.evaluate(
-            tool_name=tool_name,
-            principal=principal,
-            arguments=arguments,
-        )
-        if decision.status == ALLOW:
-            return
-        if decision.status == DENY:
-            raise PermissionDeniedError(decision.reason)
-        if decision.status == REQUIRES_APPROVAL:
-            raise ApprovalRequiredError(decision.reason, approval_id=decision.approval_id)
-        raise ToolHarnessError(f"unknown approval decision '{decision.status}'")
 
 
 def create_app(gateway: ToolGateway | None = None) -> Any:
@@ -680,65 +636,6 @@ def _error_payload(exc: ToolHarnessError) -> dict[str, Any]:
     if isinstance(exc, ApprovalRequiredError):
         payload["approval_id"] = exc.approval_id
     return payload
-
-
-async def _call_handler(
-    handler: Callable[..., Any],
-    args: Mapping[str, Any],
-    timeout_ms: int | None,
-) -> Any:
-    async def call() -> Any:
-        if timeout_ms is not None and not inspect.iscoroutinefunction(handler):
-            result = await asyncio.to_thread(handler, **dict(args))
-        else:
-            result = handler(**args)
-        if inspect.isawaitable(result):
-            return await result
-        return result
-
-    if timeout_ms is None:
-        return await call()
-    try:
-        return await asyncio.wait_for(call(), timeout=timeout_ms / 1000)
-    except asyncio.TimeoutError as exc:
-        raise ToolTimeoutError(f"tool handler timed out after {timeout_ms}ms") from exc
-
-
-def _validate_input_schema(schema: Mapping[str, Any] | None, args: Mapping[str, Any]) -> None:
-    """Validate a small JSON-schema subset before executing user code."""
-
-    if not schema:
-        return
-    if schema.get("type") not in (None, "object"):
-        raise ToolInputValidationError("tool input_schema root must be an object schema")
-
-    properties = schema.get("properties") or {}
-    required = schema.get("required") or []
-    missing = [name for name in required if name not in args]
-    if missing:
-        raise ToolInputValidationError(f"missing required arguments: {', '.join(missing)}")
-
-    type_map = {
-        "string": str,
-        "integer": int,
-        "number": (int, float),
-        "boolean": bool,
-        "object": Mapping,
-        "array": list,
-    }
-    for name, value in args.items():
-        expected = properties.get(name, {}).get("type")
-        if expected is None:
-            continue
-        python_type = type_map.get(expected)
-        if python_type is None:
-            continue
-        if expected == "integer" and isinstance(value, bool):
-            raise ToolInputValidationError(f"argument {name} must be integer")
-        if expected == "number" and isinstance(value, bool):
-            raise ToolInputValidationError(f"argument {name} must be number")
-        if not isinstance(value, python_type):
-            raise ToolInputValidationError(f"argument {name} must be {expected}")
 
 
 def _fingerprint(

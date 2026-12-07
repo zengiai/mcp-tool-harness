@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from logging import log
+import time
 
 import pytest
 
@@ -77,6 +77,19 @@ def test_gateway_enforces_async_tool_timeout() -> None:
 
     with pytest.raises(ToolTimeoutError):
         gateway.invoke("slow")
+
+
+def test_gateway_enforces_sync_tool_timeout() -> None:
+    gateway = ToolGateway(default_rate_limit_per_minute=None)
+
+    def slow() -> dict[str, str]:
+        time.sleep(0.05)
+        return {"state": "done"}
+
+    gateway.register_tool("slow_sync", slow, timeout_ms=10)
+
+    with pytest.raises(ToolTimeoutError):
+        gateway.invoke("slow_sync")
 
 
 def test_gateway_opens_circuit_after_repeated_failures(time_func) -> None:
