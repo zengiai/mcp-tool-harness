@@ -24,6 +24,12 @@ from mcp_tool_harness.core.models import (
     ToolServer,
     ToolSpec,
 )
+from mcp_tool_harness.ports.catalog import (
+    ApprovalRepository,
+    PolicyRepository,
+    ToolRepository,
+    ToolServerRepository,
+)
 
 
 T = TypeVar("T")
@@ -33,7 +39,7 @@ def _clone(value: T) -> T:
     return deepcopy(value)
 
 
-class InMemoryToolServerRepository:
+class InMemoryToolServerRepository(ToolServerRepository):
     def __init__(self) -> None:
         self._items: dict[str, ToolServer] = {}
         self._lock = asyncio.Lock()
@@ -57,7 +63,7 @@ class InMemoryToolServerRepository:
             return self._items.pop(server_id, None) is not None
 
 
-class InMemoryToolRepository:
+class InMemoryToolRepository(ToolRepository):
     def __init__(self) -> None:
         self._items: dict[str, ToolSpec] = {}
         self._identity_index: dict[tuple[str, str, str], str] = {}
@@ -113,7 +119,7 @@ class InMemoryToolRepository:
             return True
 
 
-class InMemoryPolicyRepository:
+class InMemoryPolicyRepository(PolicyRepository):
     def __init__(self) -> None:
         self._items: dict[str, ToolPolicy] = {}
         self._lock = asyncio.Lock()
@@ -310,7 +316,7 @@ class InMemoryAgentRunRepository:
             return [_clone(item) for item in calls[-limit:]]
 
 
-class InMemoryApprovalRepository:
+class InMemoryApprovalRepository(ApprovalRepository):
     def __init__(self) -> None:
         self._items: dict[str, ApprovalTask] = {}
         self._order: list[str] = []

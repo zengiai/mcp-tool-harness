@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from mcp_tool_harness.core.models import ToolPolicy, ToolServer, ToolSpec
+from mcp_tool_harness.ports.catalog import PolicyRepository, ToolRepository, ToolServerRepository
 from mcp_tool_harness.storage.repositories import (
     InMemoryPolicyRepository,
     InMemoryToolRepository,
@@ -44,9 +45,9 @@ class Registry:
 
     def __init__(
         self,
-        tool_repository: InMemoryToolRepository | None = None,
-        server_repository: InMemoryToolServerRepository | None = None,
-        policy_repository: InMemoryPolicyRepository | None = None,
+        tool_repository: ToolRepository | None = None,
+        server_repository: ToolServerRepository | None = None,
+        policy_repository: PolicyRepository | None = None,
         cache_ttl_seconds: float = 30.0,
     ) -> None:
         if cache_ttl_seconds < 0:

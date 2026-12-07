@@ -58,6 +58,43 @@ flowchart LR
 5. 用超时和熔断保护 MCP 调用。本地函数经 `InMemoryTransport`，远程只走 stdio、SSE、streamable HTTP。
 6. 结果归一后写指标和审计。审计失败不改变工具结果。
 
+## 状态存储
+
+默认运行仍是进程内内存。目录、策略、审批、限流、熔断和幂等都不离开本进程。审计和指标继续写本机 JSON Lines，路径分别是 `logs/tool-audit.jsonl` 和 `logs/tool-metrics.jsonl`。
+
+要把一部分治理状态拿出进程时，可以换上可选实现。SQLite 用标准库，Redis 不是安装依赖：
+
+- SQLite 保存工具目录、server 目录、策略和审批单。同一个 `server_id + name + version` 遇到不同 `schema_hash` 时，仍由 `Registry` 拒绝，SQL 里没有第二套覆盖规则。
+- Redis 保存配额和幂等。多维配额在一条脚本里 refill 并扣减，任一维度不够则全部不扣。同一个幂等 key 配上不同 fingerprint 时返回 `fingerprint_mismatch`，不覆盖旧记录。只有构造 Redis 实现时才导入 `redis`；没安装这个包会得到明确错误。
+- 熔断状态留在本进程，不进 SQLite，也不进 Redis。
+- `transport: http` 和 `https` 仍然进入 `MCPClient.from_streamable_http`。HTTPS 只承载 MCP，没有单独的裸 REST 下游执行器。
+
+```python
+from mcp_tool_harness.core import Registry
+from mcp_tool_harness.runtime import MultiDimensionalRateLimiter, RedisIdempotencyStore, RedisRateLimitStore
+from mcp_tool_harness.storage import (
+    SqliteApprovalRepository,
+    SqliteGovernanceStore,
+    SqlitePolicyRepository,
+    SqliteToolRepository,
+    SqliteToolServerRepository,
+)
+
+store = SqliteGovernanceStore("harness.sqlite")
+registry = Registry(
+    tool_repository=SqliteToolRepository(store),
+    server_repository=SqliteToolServerRepository(store),
+    policy_repository=SqlitePolicyRepository(store),
+)
+approvals = SqliteApprovalRepository(store)
+limiter = MultiDimensionalRateLimiter(
+    quota_store=RedisRateLimitStore(url="redis://localhost:6379/0"),
+)
+idempotency = RedisIdempotencyStore(url="redis://localhost:6379/0")
+```
+
+不注入这些实现时，`Registry` 和 `core.gateway.ToolGateway` 仍使用原来的内存限流、内存熔断和内存幂等。零配置 `server.ToolGateway` 也不换默认状态。默认测试不连接 Redis；只有环境变量 `MCP_TOOL_HARNESS_REDIS_URL` 有值时才跑真 Redis 集成测试。
+
 ## 安装
 
 从 GitHub 安装：

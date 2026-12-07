@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from mcp_tool_harness.ports.runtime import CircuitBreakerPort, CircuitBreakerRegistryPort
+
 
 class CircuitState(str, enum.Enum):
     CLOSED = "closed"
@@ -36,7 +38,7 @@ class CircuitBreakerConfig:
             raise ValueError("half_open_max_calls must be positive")
 
 
-class CircuitBreaker:
+class CircuitBreaker(CircuitBreakerPort):
     def __init__(self, name: str, config: CircuitBreakerConfig | None = None) -> None:
         self.name = name
         self.config = config or CircuitBreakerConfig()
@@ -146,7 +148,7 @@ class CircuitBreaker:
         self._half_open_calls = 0
 
 
-class CircuitBreakerRegistry:
+class CircuitBreakerRegistry(CircuitBreakerRegistryPort):
     def __init__(self, default_config: CircuitBreakerConfig | None = None) -> None:
         self.default_config = default_config or CircuitBreakerConfig()
         self._breakers: dict[str, CircuitBreaker] = {}

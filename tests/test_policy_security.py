@@ -190,3 +190,37 @@ async def test_policy_aware_rate_limiter_uses_multiple_dynamic_dimensions() -> N
         )
     )
     assert (await invoke("rl-5", "O-3")).success is True
+
+
+@pytest.mark.asyncio
+async def test_l2_without_approval_result_is_denied() -> None:
+    registry = Registry()
+    await registry.register_tool(
+        ToolSpec(name="payment.refund", description="Refund payment"),
+        policy=ToolPolicy(
+            tool_name="payment.refund",
+            allowed_agents=frozenset({"finance-agent"}),
+            risk_level=RiskLevel.L2,
+        ),
+    )
+    transport = InMemoryTransport()
+    transport.add_tool("payment.refund", lambda _args: {"refunded": True})
+    gateway = ToolGateway(
+        registry=registry,
+        security=PolicyAwareSecurity(registry),
+        mcp_client=MCPClient.with_mock(transport),
+    )
+
+    result = await gateway.invoke(
+        "payment.refund",
+        {},
+        ToolCallContext(
+            request_id="l2-no-approval",
+            principal="finance-agent",
+            tool_name="payment.refund",
+        ),
+    )
+
+    assert result.status is ToolCallStatus.DENIED
+    assert result.error_code == "APPROVAL_REJECTED"
+    assert transport.requests == []
