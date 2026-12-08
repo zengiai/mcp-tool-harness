@@ -95,6 +95,48 @@ idempotency = RedisIdempotencyStore(url="redis://localhost:6379/0")
 
 不注入这些实现时，`Registry` 和 `core.gateway.ToolGateway` 仍使用原来的内存限流、内存熔断和内存幂等。零配置 `server.ToolGateway` 也不换默认状态。默认测试不连接 Redis；只有环境变量 `MCP_TOOL_HARNESS_REDIS_URL` 有值时才跑真 Redis 集成测试。
 
+## 控制面和数据面
+
+库模式和零配置 SDK 不读下面这段配置。两个进程入口共用同一个 SQLite 文件，不要求 Redis、Nacos、Apollo 或 etcd。
+
+```yaml
+tool_harness:
+  state:
+    sqlite_path: ./harness.sqlite3
+  snapshot:
+    poll_interval_seconds: 30
+```
+
+数据面：
+
+```bash
+python -m mcp_tool_harness --role data --config harness.yaml
+```
+
+它组装 `core.gateway.ToolGateway`，热路径只读内存快照。调用面是 `GET /health`、`GET /tools`、`POST /tools/{name}/invoke`、`POST /mcp`。`name` 可以是 `server_id/tool_name`。本地函数和 stdio MCP 只在这个进程里，远程 MCP 仍由本进程的 `MCPClient` 发出。`GET /console` 继续无鉴权，读本机网关和本机 JSONL。
+
+控制面：
+
+```bash
+MCP_TOOL_HARNESS_CONTROL_TOKEN=... python -m mcp_tool_harness.control --config harness.yaml
+```
+
+读接口和写接口都要 `Authorization: Bearer`。token 只来自环境变量，不会写入审计、日志或错误响应。成功写入把 SQLite revision 加 1。数据面按 `snapshot.poll_interval_seconds`（默认 30 秒）比较 revision，没变就不重载；库暂时读不到时继续用最后一份快照。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| POST | `/servers` | 注册 MCP server |
+| POST | `/servers/{server_id}/enable` | 启用 server |
+| POST | `/servers/{server_id}/disable` | 停用 server，刷新后的数据面不再调用它 |
+| POST | `/tools` | 注册工具；同身份不同 `schema_hash` 返回 409 |
+| POST | `/policies` | 发布策略，并保留上一份策略快照 |
+| POST | `/policies/rollback` | 恢复上一份策略快照，revision 再加 1 |
+| POST | `/approvals` | 创建审批单 |
+| POST | `/approvals/{approval_id}/approve` | 通过。只打开审批门，不代替下游事务 |
+| POST | `/approvals/{approval_id}/reject` | 拒绝。拒绝后的调用结果仍是拒绝 |
+| GET | `/tools`、`/policies`、`/approvals`、`/revision` | 控制台读模型 |
+| GET | `/console` | 控制面只读页面，同样要 Bearer token |
+
 ## 安装
 
 从 GitHub 安装：

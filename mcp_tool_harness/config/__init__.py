@@ -9,11 +9,14 @@ from .yaml_config import (
     MCPServerConfig,
     PolicyConfigSource,
     PollingYamlConfigSource,
+    SnapshotConfig,
+    StateConfig,
     YamlConfigSource,
     apply_policy_config,
     create_mcp_client,
     discover_and_register_mcp_servers,
     load_yaml_config,
+    resolve_sqlite_path,
 )
 
 __all__ = [
@@ -25,9 +28,12 @@ __all__ = [
     "MCPServerConfig",
     "PolicyConfigSource",
     "PollingYamlConfigSource",
+    "SnapshotConfig",
+    "StateConfig",
     "YamlConfigSource",
     "apply_policy_config",
     "create_mcp_client",
     "discover_and_register_mcp_servers",
     "load_yaml_config",
+    "resolve_sqlite_path",
 ]

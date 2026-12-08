@@ -8,9 +8,11 @@ by a second SQL rule.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 from pathlib import Path
+from typing import Any
 
 from mcp_tool_harness.core.models import ApprovalStatus, ApprovalTask, ToolPolicy, ToolServer, ToolSpec
 from mcp_tool_harness.ports.catalog import (
@@ -25,6 +27,10 @@ from mcp_tool_harness.storage.model_codec import (
     tool_server_from_json,
     tool_spec_from_json,
 )
+
+
+class PolicySnapshotMissing(LookupError):
+    """Raised when policy rollback has no previous snapshot to restore."""
 
 
 class SqliteGovernanceStore:
@@ -69,6 +75,7 @@ class SqliteGovernanceStore:
                         "UPDATE tool_servers SET payload = ? WHERE server_id = ?",
                         (payload, server.server_id),
                     )
+                self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -102,6 +109,8 @@ class SqliteGovernanceStore:
                     "DELETE FROM tool_servers WHERE server_id = ?",
                     (server_id,),
                 )
+                if cursor.rowcount > 0:
+                    self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -165,6 +174,7 @@ class SqliteGovernanceStore:
                     """,
                     (*tool.identity, tool.tool_id),
                 )
+                self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -228,6 +238,7 @@ class SqliteGovernanceStore:
                     """,
                     tool.identity,
                 )
+                self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -239,40 +250,8 @@ class SqliteGovernanceStore:
         with self._lock:
             self._require_open()
             try:
-                existing = self._conn.execute(
-                    "SELECT 1 FROM policies WHERE policy_id = ?",
-                    (policy.policy_id,),
-                ).fetchone()
-                if existing is None:
-                    self._conn.execute(
-                        """
-                        INSERT INTO policies (policy_id, server_id, tool_name, enabled, payload, seq)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            policy.policy_id,
-                            policy.server_id,
-                            policy.tool_name,
-                            int(bool(policy.enabled)),
-                            payload,
-                            self._next_seq("policies"),
-                        ),
-                    )
-                else:
-                    self._conn.execute(
-                        """
-                        UPDATE policies
-                        SET server_id = ?, tool_name = ?, enabled = ?, payload = ?
-                        WHERE policy_id = ?
-                        """,
-                        (
-                            policy.server_id,
-                            policy.tool_name,
-                            int(bool(policy.enabled)),
-                            payload,
-                            policy.policy_id,
-                        ),
-                    )
+                self._upsert_policy_locked(policy, payload)
+                self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -324,6 +303,8 @@ class SqliteGovernanceStore:
                     "DELETE FROM policies WHERE policy_id = ?",
                     (policy_id,),
                 )
+                if cursor.rowcount > 0:
+                    self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -362,6 +343,7 @@ class SqliteGovernanceStore:
                         """,
                         (task.status.value, task.requested_by, payload, task.approval_id),
                     )
+                self._bump_revision_locked()
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -436,6 +418,15 @@ class SqliteGovernanceStore:
                 payload TEXT NOT NULL,
                 seq INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS catalog_revision (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                revision INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS policy_snapshot (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                payload TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO catalog_revision (id, revision) VALUES (1, 0);
             """
         )
         self._conn.commit()
@@ -443,6 +434,175 @@ class SqliteGovernanceStore:
     def _next_seq(self, table: str) -> int:
         row = self._conn.execute(f"SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM {table}").fetchone()
         return int(row["seq"])
+
+    def read_revision(self) -> int:
+        """Return the catalog revision without loading rows.
+
+        The read transaction is closed before returning so a later read sees
+        commits from the control-plane connection.
+        """
+
+        with self._lock:
+            self._require_open()
+            try:
+                return self._revision_locked()
+            finally:
+                self._conn.rollback()
+
+    def read_catalog(self) -> dict[str, Any]:
+        """Load servers, tools, policies, approvals, and the current revision."""
+
+        with self._lock:
+            self._require_open()
+            try:
+                servers = [
+                    tool_server_from_json(row["payload"])
+                    for row in self._conn.execute(
+                        "SELECT payload FROM tool_servers ORDER BY seq"
+                    ).fetchall()
+                ]
+                tools = [
+                    tool_spec_from_json(row["payload"])
+                    for row in self._conn.execute(
+                        "SELECT payload FROM tools ORDER BY seq"
+                    ).fetchall()
+                ]
+                policies = [
+                    tool_policy_from_json(row["payload"])
+                    for row in self._conn.execute(
+                        "SELECT payload FROM policies ORDER BY seq"
+                    ).fetchall()
+                ]
+                approvals = [
+                    approval_task_from_json(row["payload"])
+                    for row in self._conn.execute(
+                        "SELECT payload FROM approvals ORDER BY seq"
+                    ).fetchall()
+                ]
+                return {
+                    "revision": self._revision_locked(),
+                    "servers": servers,
+                    "tools": tools,
+                    "policies": policies,
+                    "approvals": approvals,
+                }
+            finally:
+                self._conn.rollback()
+
+    def publish_policy(self, policy: ToolPolicy) -> tuple[ToolPolicy, int]:
+        """Store the current policy rows, then upsert one policy and bump revision."""
+
+        payload = policy.to_json()
+        with self._lock:
+            self._require_open()
+            try:
+                self._write_policy_snapshot_locked(self._policy_payloads_locked())
+                self._upsert_policy_locked(policy, payload)
+                revision = self._bump_revision_locked()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return tool_policy_from_json(payload), revision
+
+    def rollback_policies(self) -> tuple[list[ToolPolicy], int]:
+        """Restore the previous policy snapshot and bump revision once."""
+
+        with self._lock:
+            self._require_open()
+            try:
+                row = self._conn.execute(
+                    "SELECT payload FROM policy_snapshot WHERE id = 1"
+                ).fetchone()
+                if row is None:
+                    raise PolicySnapshotMissing("no previous policy snapshot")
+                previous_payloads = json.loads(row["payload"])
+                if not isinstance(previous_payloads, list):
+                    raise PolicySnapshotMissing("policy snapshot payload is not a list")
+                current_payloads = self._policy_payloads_locked()
+                self._conn.execute("DELETE FROM policies")
+                restored: list[ToolPolicy] = []
+                for item in previous_payloads:
+                    if not isinstance(item, str):
+                        raise PolicySnapshotMissing("policy snapshot entry is not text")
+                    restored_policy = tool_policy_from_json(item)
+                    self._upsert_policy_locked(restored_policy, item)
+                    restored.append(restored_policy)
+                self._write_policy_snapshot_locked(current_payloads)
+                revision = self._bump_revision_locked()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return restored, revision
+
+    def _revision_locked(self) -> int:
+        row = self._conn.execute(
+            "SELECT revision FROM catalog_revision WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return 0
+        return int(row["revision"])
+
+    def _bump_revision_locked(self) -> int:
+        revision = self._revision_locked() + 1
+        self._conn.execute(
+            """
+            INSERT INTO catalog_revision (id, revision) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET revision = excluded.revision
+            """,
+            (revision,),
+        )
+        return revision
+
+    def _policy_payloads_locked(self) -> list[str]:
+        rows = self._conn.execute("SELECT payload FROM policies ORDER BY seq").fetchall()
+        return [str(row["payload"]) for row in rows]
+
+    def _write_policy_snapshot_locked(self, payloads: list[str]) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO policy_snapshot (id, payload) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET payload = excluded.payload
+            """,
+            (json.dumps(payloads),),
+        )
+
+    def _upsert_policy_locked(self, policy: ToolPolicy, payload: str) -> None:
+        existing = self._conn.execute(
+            "SELECT 1 FROM policies WHERE policy_id = ?",
+            (policy.policy_id,),
+        ).fetchone()
+        if existing is None:
+            self._conn.execute(
+                """
+                INSERT INTO policies (policy_id, server_id, tool_name, enabled, payload, seq)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    policy.policy_id,
+                    policy.server_id,
+                    policy.tool_name,
+                    int(bool(policy.enabled)),
+                    payload,
+                    self._next_seq("policies"),
+                ),
+            )
+            return
+        self._conn.execute(
+            """
+            UPDATE policies
+            SET server_id = ?, tool_name = ?, enabled = ?, payload = ?
+            WHERE policy_id = ?
+            """,
+            (
+                policy.server_id,
+                policy.tool_name,
+                int(bool(policy.enabled)),
+                payload,
+                policy.policy_id,
+            ),
+        )
 
     def _require_open(self) -> None:
         if self._closed:
