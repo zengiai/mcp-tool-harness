@@ -32,6 +32,20 @@ class PolicyConfigSource(Protocol):
 
 
 @dataclass(frozen=True)
+class StateConfig:
+    """Optional SQLite path shared by the control plane and the data plane."""
+
+    sqlite_path: str | None = None
+
+
+@dataclass(frozen=True)
+class SnapshotConfig:
+    """How often the data plane compares the catalog revision."""
+
+    poll_interval_seconds: float = 30.0
+
+
+@dataclass(frozen=True)
 class HarnessConfig:
     """Normalized configuration snapshot loaded from an external source."""
 
@@ -39,6 +53,8 @@ class HarnessConfig:
     mcp_servers: tuple["MCPServerConfig", ...] = field(default_factory=tuple)
     raw: Mapping[str, Any] = field(default_factory=dict)
     version: str = ""
+    state: StateConfig = field(default_factory=StateConfig)
+    snapshot: SnapshotConfig = field(default_factory=SnapshotConfig)
 
 
 @dataclass(frozen=True)
@@ -257,6 +273,8 @@ def load_yaml_config(text: str) -> HarnessConfig:
         mcp_servers=mcp_servers,
         raw=data,
         version=str(root.get("version") or stable_json_hash(data)[:16]),
+        state=_state_config(root),
+        snapshot=_snapshot_config(root),
     )
 
 
@@ -400,6 +418,53 @@ def _load_yaml_mapping(text: str) -> dict[str, Any]:
     if not isinstance(loaded, Mapping):
         raise ConfigLoadError("YAML root must be a mapping")
     return dict(loaded)
+
+
+def _state_config(root: Mapping[str, Any]) -> StateConfig:
+    raw = root.get("state")
+    if raw is None:
+        return StateConfig()
+    if not isinstance(raw, Mapping):
+        raise ConfigLoadError("state must be a mapping")
+    path = raw.get("sqlite_path")
+    if path is None:
+        return StateConfig()
+    if not isinstance(path, str) or not path.strip():
+        raise ConfigLoadError("state.sqlite_path must be a non-empty string")
+    return StateConfig(sqlite_path=path)
+
+
+def _snapshot_config(root: Mapping[str, Any]) -> SnapshotConfig:
+    raw = root.get("snapshot")
+    if raw is None:
+        return SnapshotConfig()
+    if not isinstance(raw, Mapping):
+        raise ConfigLoadError("snapshot must be a mapping")
+    interval = raw.get("poll_interval_seconds", 30)
+    try:
+        seconds = float(interval)
+    except (TypeError, ValueError) as exc:
+        raise ConfigLoadError("snapshot.poll_interval_seconds must be a number") from exc
+    if seconds < 0:
+        raise ConfigLoadError("snapshot.poll_interval_seconds must be zero or positive")
+    return SnapshotConfig(poll_interval_seconds=seconds)
+
+
+def resolve_sqlite_path(
+    config: HarnessConfig,
+    *,
+    base_dir: str | Path | None = None,
+) -> Path | None:
+    """Resolve ``state.sqlite_path`` against ``base_dir`` when it is relative."""
+
+    raw = config.state.sqlite_path
+    if raw is None:
+        return None
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path
+    root = Path.cwd() if base_dir is None else Path(base_dir)
+    return root / path
 
 
 def _select_root(data: Mapping[str, Any]) -> Mapping[str, Any]:
