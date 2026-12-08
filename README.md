@@ -157,6 +157,12 @@ python -m pip install .
 python -m pip install fastapi uvicorn
 ```
 
+测试 extra 包含 `pytest`、`fastapi` 和 `httpx`。HTTP 服务仍然不进入主依赖，需要时单独安装：
+
+```bash
+python -m pip install ".[test]"
+```
+
 如果希望使用完整 YAML 语法，可以额外安装 PyYAML；未安装时项目会使用内置的轻量 YAML 子集解析器：
 
 ```bash
