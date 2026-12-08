@@ -77,7 +77,7 @@ class AuditSink(Protocol):
         ...
 
 
-class InMemoryAuditSink:
+class InMemoryAuditSink(AuditSink):
     def __init__(self, max_events: int = 10_000) -> None:
         if max_events <= 0:
             raise ValueError("max_events must be positive")
@@ -101,7 +101,7 @@ class InMemoryAuditSink:
             self._events.clear()
 
 
-class JsonLinesAuditSink:
+class JsonLinesAuditSink(AuditSink):
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._lock = asyncio.Lock()

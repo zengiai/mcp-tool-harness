@@ -8,6 +8,13 @@ from mcp_tool_harness.storage.repositories import (
     InMemoryToolRepository,
     InMemoryToolServerRepository,
 )
+from mcp_tool_harness.storage.sqlite_store import (
+    SqliteApprovalRepository,
+    SqliteGovernanceStore,
+    SqlitePolicyRepository,
+    SqliteToolRepository,
+    SqliteToolServerRepository,
+)
 
 __all__ = [
     "InMemoryAgentRunRepository",
@@ -16,4 +23,9 @@ __all__ = [
     "InMemoryPolicyRepository",
     "InMemoryToolRepository",
     "InMemoryToolServerRepository",
+    "SqliteApprovalRepository",
+    "SqliteGovernanceStore",
+    "SqlitePolicyRepository",
+    "SqliteToolRepository",
+    "SqliteToolServerRepository",
 ]

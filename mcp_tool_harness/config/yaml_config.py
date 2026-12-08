@@ -12,6 +12,7 @@ import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -203,6 +204,38 @@ class YamlConfigSource:
             await self.load(),
             client_factory=client_factory,
         )
+
+
+class PollingYamlConfigSource:
+    """Poll a ``YamlConfigSource`` and apply it only when the file changes.
+
+    ``load`` always reads the file. ``poll_once`` calls ``apply_to`` when the
+    file mtime or content hash differs from the last successful poll. An
+    unchanged file does not write the registry.
+    """
+
+    def __init__(self, source: YamlConfigSource) -> None:
+        if not isinstance(source, YamlConfigSource):
+            raise TypeError("PollingYamlConfigSource wraps a YamlConfigSource")
+        self._source = source
+        self._seen: tuple[int, str] | None = None
+
+    async def load(self) -> HarnessConfig:
+        return await self._source.load()
+
+    async def poll_once(self, registry: Any) -> bool:
+        signature = await asyncio.to_thread(self._snapshot)
+        if signature == self._seen:
+            return False
+        await self._source.apply_to(registry)
+        self._seen = signature
+        return True
+
+    def _snapshot(self) -> tuple[int, str]:
+        path = Path(self._source.path)
+        stat = path.stat()
+        digest = sha256(path.read_bytes()).hexdigest()
+        return stat.st_mtime_ns, digest
 
 
 def load_yaml_config(text: str) -> HarnessConfig:

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from mcp_tool_harness.ports.governance import MetricsRecorder
+
 
 Labels = tuple[tuple[str, str], ...]
 METRICS_LOG_PATH_ENV = "MCP_TOOL_HARNESS_METRICS_LOG_PATH"
@@ -131,7 +133,7 @@ class InMemoryMetrics:
         }
 
 
-class JsonLinesMetricsRecorder:
+class JsonLinesMetricsRecorder(MetricsRecorder):
     """Append-only JSON Lines metrics recorder used as the Gateway default."""
 
     def __init__(self, path: str | Path | None = None) -> None:

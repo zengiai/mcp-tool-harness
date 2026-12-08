@@ -7,6 +7,8 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+from mcp_tool_harness.ports.runtime import QuotaBucketSpec
+
 
 RATE_LIMIT_DIMENSIONS = frozenset(
     {
@@ -242,8 +244,9 @@ class MultiDimensionalRateLimiter:
     - 单次多维扣减按 bucket_id 排序后同时持有相关 bucket 锁，先全量检查，再统一扣减。
 
     事务边界说明：
-    - 限流只维护进程内 token 状态，不承担跨进程强一致事务。
-    - 动态替换规则会清空旧 bucket，确保新配置对后续调用立即生效。
+    - 未注入 quota_store 时，限流只维护进程内 token 状态。
+    - 注入 quota_store 时，一次多维扣减交给该存储；不够则一个维度都不扣。
+    - 动态替换规则会清空旧的进程内 bucket，确保新配置对后续调用立即生效。
 
     缓存策略说明：
     - 每个规则维度和实际 key 对应一个内存 TokenBucket。
@@ -255,9 +258,11 @@ class MultiDimensionalRateLimiter:
         *,
         rules: Iterable[RateLimitRule | Mapping[str, Any]] | RateLimitConfig | None = None,
         default_rules: Iterable[RateLimitRule | Mapping[str, Any]] | RateLimitConfig | None = None,
+        quota_store: Any | None = None,
     ) -> None:
         self._default_rules = _normalize_config_rules(default_rules)
         self._configured_rules = None if rules is None else _normalize_config_rules(rules)
+        self._quota_store = quota_store
         self._buckets: dict[str, TokenBucket] = {}
         self._lock = asyncio.Lock()
 
@@ -302,6 +307,14 @@ class MultiDimensionalRateLimiter:
                 capacity=float("inf"),
                 refill_rate=float("inf"),
                 dimension=None,
+            )
+
+        if self._quota_store is not None:
+            return await self._acquire_from_store(
+                resolved,
+                cost,
+                wait=wait,
+                timeout=timeout,
             )
 
         buckets = await self._buckets_for(resolved)
@@ -408,6 +421,51 @@ class MultiDimensionalRateLimiter:
                     self._buckets[bucket_id] = bucket
                 buckets[bucket_id] = bucket
             return buckets
+
+    async def _acquire_from_store(
+        self,
+        resolved: Sequence[_ResolvedRateLimitRule],
+        cost: float,
+        *,
+        wait: bool,
+        timeout: float | None,
+    ) -> RateLimitDecision:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            decision = await self._quota_try_acquire(resolved, cost)
+            if decision.allowed or not wait:
+                return decision
+            retry_after = max(item.retry_after for item in decision.decisions if not item.allowed)
+            now = time.monotonic()
+            if deadline is not None and now + retry_after > deadline:
+                return decision
+            await asyncio.sleep(retry_after)
+
+    async def _quota_try_acquire(
+        self,
+        resolved: Sequence[_ResolvedRateLimitRule],
+        cost: float,
+    ) -> RateLimitDecision:
+        specs = tuple(
+            sorted(
+                (
+                    QuotaBucketSpec(
+                        bucket_id=item.bucket_id,
+                        key=item.key,
+                        capacity=item.rule.capacity,
+                        refill_rate=item.rule.refill_rate,
+                        dimension=item.rule.dimension,
+                        rule_id=item.rule.rule_id,
+                    )
+                    for item in resolved
+                ),
+                key=lambda spec: spec.bucket_id,
+            )
+        )
+        result = self._quota_store.try_acquire_all(specs, cost)
+        if hasattr(result, "__await__"):
+            return await result
+        return result
 
     async def _try_acquire_all(
         self,
@@ -564,12 +622,16 @@ class PolicyAwareRateLimiter:
         security: Any | None = None,
         registry: Any | None = None,
         default_rules: Iterable[RateLimitRule | Mapping[str, Any]] | RateLimitConfig | None = None,
+        quota_store: Any | None = None,
     ) -> None:
         if security is None and registry is None:
             raise ValueError("security or registry is required")
         self.security = security
         self.registry = registry
-        self._limiter = MultiDimensionalRateLimiter(default_rules=default_rules)
+        self._limiter = MultiDimensionalRateLimiter(
+            default_rules=default_rules,
+            quota_store=quota_store,
+        )
 
     async def acquire(
         self,

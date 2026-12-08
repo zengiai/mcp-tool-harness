@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping
 
+from mcp_tool_harness.ports.runtime import IdempotencyStore
+
 
 class IdempotencyStatus(str, enum.Enum):
     IN_PROGRESS = "in_progress"
@@ -44,7 +46,7 @@ class IdempotencyDecision:
     reason: str = ""
 
 
-class InMemoryIdempotencyStore:
+class InMemoryIdempotencyStore(IdempotencyStore):
     def __init__(
         self,
         *,

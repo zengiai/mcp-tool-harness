@@ -12,6 +12,12 @@ from .idempotency import (
     IdempotencyStatus,
     InMemoryIdempotencyStore,
 )
+from .redis_stores import (
+    DEFAULT_REDIS_PREFIX,
+    InProcessRedis,
+    RedisIdempotencyStore,
+    RedisRateLimitStore,
+)
 from .limiter import (
     MultiDimensionalRateLimiter,
     PolicyAwareRateLimiter,
@@ -34,6 +40,10 @@ __all__ = [
     "IdempotencyRecord",
     "IdempotencyStatus",
     "InMemoryIdempotencyStore",
+    "InProcessRedis",
+    "DEFAULT_REDIS_PREFIX",
+    "RedisIdempotencyStore",
+    "RedisRateLimitStore",
     "OperationTimeoutError",
     "MultiDimensionalRateLimiter",
     "PolicyAwareRateLimiter",
