@@ -1,34 +1,39 @@
 # MCP Tool Harness
 
-MCP Tool Harness 是面向企业内部 Agent 工具接入的治理网关。轻量 Python SDK 只是接入入口，真正的核心价值是把本地函数、内部 HTTP/RPC 能力、远程 MCP Server 纳入统一的注册、策略、审批、限流、熔断、幂等、审计和可观测体系。
+English | [中文](README.zh.md)
 
-它适合作为：
+MCP Tool Harness is a governance gateway for internal agent tool access. The lightweight Python SDK is only the entry point. The product registers local functions, internal HTTP/RPC capabilities, and remote MCP servers under one policy, approval, rate-limit, circuit-breaker, idempotency, audit, and observability path.
 
-- 企业内部 Agent 调用工具的统一入口
-- 多 MCP Server、多业务域工具的注册与发现中心
-- 高风险工具的策略控制、人工审批和调用审计层
-- 交易、库存、营销、支付、风控等内部能力暴露给 Agent 前的治理层
-- LangChain、LlamaIndex、OpenAI Agents SDK、AutoGen、CrewAI、Semantic Kernel 等框架的工具适配层
+Use it as:
 
-当前核心实现保持 Python 标准库优先，并提供内存实现与可替换接口。生产接入时，存储、审计、指标、限流状态可以替换为企业已有的数据库、Redis、配置中心、监控和审批系统。
+- The single entry agents use to call internal tools
+- A registry and discovery point for many MCP servers and business domains
+- The policy, human-approval, and audit layer in front of high-risk tools
+- The gate before trade, inventory, marketing, payment, or risk systems are exposed to agents
+- The adapter layer for LangChain, LlamaIndex, OpenAI Agents SDK, AutoGen, CrewAI, and Semantic Kernel
 
-## 企业级能力一览
+The core stays Python-stdlib first. Memory implementations are the default, and every store is replaceable. In production, swap in the database, Redis, config service, monitoring stack, and approval system you already run.
 
-| 能力域 | 已支持能力 | 企业价值 |
+## Capabilities
+
+| Area | What is implemented | Why it matters |
 | --- | --- | --- |
-| 工具注册与发现 | `server_id + tool_name + version` 唯一身份、schema hash、启停状态、TTL 本地缓存 | 避免工具 schema 静默漂移，支持多 MCP Server 下同名工具隔离 |
-| 策略治理 | `ToolPolicy`、Agent allowlist/denylist、风险等级 L0-L3、高风险审批 | 模型调用意图不被默认信任，写操作和敏感操作可前置拦截 |
-| 动态配置 | YAML 策略加载、MCP Server 配置加载、策略热更新到 Registry | 策略从代码中解耦，后续可对接 Nacos、Apollo、etcd 等配置源 |
-| 运行时保护 | 超时、限流、熔断、幂等、schema 校验 | 防止慢工具、异常工具、重复请求和无效参数拖垮主链路 |
-| 多维限流 | tenant、agent、tool、server_tool、自定义 key 模板 | 支持按租户、Agent、工具、活动、订单等维度隔离热点流量 |
-| MCP 接入 | stdio、SSE、Streamable HTTP、in-memory transport、工具发现 | 统一管理本地 MCP Server 和远程 MCP Server |
-| 审计与可观测 | 调用记录、JSON Lines audit sink、metrics、trace helpers、`request_id` / `trace_id` | 线上问题可回放、可追踪、可定位 |
-| 框架适配 | LangChain、LlamaIndex、OpenAI Agents SDK、AutoGen、CrewAI、Semantic Kernel | 业务工具治理一次接入，多 Agent 框架复用 |
-| HTTP 暴露 | FastAPI 可选服务、REST invoke、MCP JSON-RPC `/mcp` 入口 | 内部平台可通过 HTTP 或 MCP 协议统一调用 |
+| Registry | Identity is `server_id + tool_name + version`, plus schema hash, enablement, and a TTL cache | Stops silent schema drift and isolates tools that share a name across MCP servers |
+| Lifecycle | `discovered`, `schema_review`, `policy_bound`, `canary`, `enabled`, `retired` | A tool is not callable just because it was discovered |
+| Policy | `ToolPolicy`, agent allow and deny lists, risk levels L0–L3, approval for high risk | The model's intent is not trusted by default |
+| Config | YAML load, MCP server load, file polling into the registry | Policy stays out of code. A later config service only has to implement `PolicyConfigSource` |
+| Runtime protection | Schema check, timeout, rate limit, circuit breaker, idempotency | Slow tools, bad arguments, and retries stay off the downstream system |
+| Quotas | tenant, agent, tool, server, and custom key templates | Isolate hot traffic by tenant, agent, campaign, or order |
+| Domains | A data plane can serve `trade`, `payment`, or `risk` | Those domains do not share one process |
+| MCP | stdio, SSE, Streamable HTTP, in-memory transport, discovery | Local and remote MCP servers use the same client |
+| Audit | Call records, JSON Lines audit and metrics, `request_id` / `trace_id` | A production call can be replayed and traced |
+| Adapters | LangChain, LlamaIndex, OpenAI Agents SDK, AutoGen, CrewAI, Semantic Kernel | Govern a tool once and reuse it across frameworks |
+| HTTP | Optional FastAPI app, REST invoke, MCP JSON-RPC at `/mcp` | Platforms can call over HTTP or MCP |
+| Planes | Data plane reads a snapshot. Control plane writes the catalog | Invoke traffic does not write the catalog |
 
-## 架构路径
+## Call path
 
-零配置 SDK、`POST /tools/{name}/invoke` 和 `POST /mcp` 进入同一个 `core.gateway.ToolGateway`。`http` 与 `https` 不是独立下游执行器，它们和 `streamable_http` 一样由 `MCPClient.from_streamable_http` 承载 MCP。远程工具仍只走 stdio、SSE 和 streamable HTTP。
+The zero-config SDK, `POST /tools/{name}/invoke`, and `POST /mcp` all enter `core.gateway.ToolGateway`. `http` and `https` are not a separate downstream executor. They are MCP Streamable HTTP, created with `MCPClient.from_streamable_http`. Remote tools still use only stdio, SSE, and Streamable HTTP.
 
 ```mermaid
 flowchart LR
@@ -39,7 +44,8 @@ flowchart LR
     Core --> Schema["Schema validation"]
     Schema --> Limit["Rate limit"]
     Limit --> Policy["Policy and approval"]
-    Policy --> Idem["Idempotency"]
+    Policy --> Life["Lifecycle gate"]
+    Life --> Idem["Idempotency"]
     Idem --> Protect["Timeout and circuit"]
     Protect --> MCP["MCP client"]
     MCP --> Local["InMemoryTransport local function"]
@@ -49,25 +55,26 @@ flowchart LR
     Core --> Audit["Audit and metrics"]
 ```
 
-核心调用链路：
+Order of a call:
 
-1. 先做本地 schema 校验。非法参数不打到下游，也不计入熔断。
-2. 再做限流。零配置仍用固定窗口，企业路径仍用 `PolicyAwareRateLimiter`，两套限流不合并。
-3. 再做策略判断和审批。权限拒绝和审批要求不计入熔断。
-4. 再检查显式幂等键。未提供 key 的调用不去重。
-5. 用超时和熔断保护 MCP 调用。本地函数经 `InMemoryTransport`，远程只走 stdio、SSE、streamable HTTP。
-6. 结果归一后写指标和审计。审计失败不改变工具结果。
+1. Validate `input_schema` locally. Invalid arguments never reach the downstream system and do not count toward the circuit breaker.
+2. Apply the rate limit. The zero-config path keeps its fixed window. The enterprise path keeps `PolicyAwareRateLimiter`. The two limiters are not merged, and the limit runs before approval and idempotent replay.
+3. Evaluate policy and approval. A deny or an approval requirement does not count toward the circuit breaker. A pending approval returns immediately and does not call MCP.
+4. Check the lifecycle. Only `enabled` tools run for every caller. `canary` tools run only for listed tenants or principals.
+5. Honor an explicit idempotency key. A call without a key is not deduplicated.
+6. Call MCP under the timeout and circuit breaker. Local functions go through `InMemoryTransport`. Remote calls use stdio, SSE, or Streamable HTTP.
+7. Normalize the result, then write metrics and audit. An audit write failure does not change the tool result.
 
-## 状态存储
+## State
 
-默认运行仍是进程内内存。目录、策略、审批、限流、熔断和幂等都不离开本进程。审计和指标继续写本机 JSON Lines，路径分别是 `logs/tool-audit.jsonl` 和 `logs/tool-metrics.jsonl`。
+The default process keeps the catalog, policies, approvals, quotas, circuit-breaker state, and idempotency records in memory. Audit and metrics still append to local JSON Lines files, `logs/tool-audit.jsonl` and `logs/tool-metrics.jsonl`.
 
-要把一部分治理状态拿出进程时，可以换上可选实现。SQLite 用标准库，Redis 不是安装依赖：
+Optional stores move part of that state out of the process. SQLite uses the standard library. Redis is not a required dependency.
 
-- SQLite 保存工具目录、server 目录、策略和审批单。同一个 `server_id + name + version` 遇到不同 `schema_hash` 时，仍由 `Registry` 拒绝，SQL 里没有第二套覆盖规则。
-- Redis 保存配额和幂等。多维配额在一条脚本里 refill 并扣减，任一维度不够则全部不扣。同一个幂等 key 配上不同 fingerprint 时返回 `fingerprint_mismatch`，不覆盖旧记录。只有构造 Redis 实现时才导入 `redis`；没安装这个包会得到明确错误。
-- 熔断状态留在本进程，不进 SQLite，也不进 Redis。
-- `transport: http` 和 `https` 仍然进入 `MCPClient.from_streamable_http`。HTTPS 只承载 MCP，没有单独的裸 REST 下游执行器。
+- SQLite stores tools, MCP servers, policies, and approval tasks. A different `schema_hash` for the same `server_id + name + version` is still rejected by `Registry`. SQL does not carry a second overwrite rule.
+- Redis stores quotas and idempotency. One script refills and charges every quota dimension, or charges none of them. The same idempotency key with a different fingerprint returns `fingerprint_mismatch` and does not replace the stored record. The `redis` package is imported only when a Redis store is constructed.
+- Circuit-breaker state stays in the process. It is not written to SQLite or Redis.
+- `transport: http` and `https` still enter `MCPClient.from_streamable_http`.
 
 ```python
 from mcp_tool_harness.core import Registry
@@ -93,11 +100,11 @@ limiter = MultiDimensionalRateLimiter(
 idempotency = RedisIdempotencyStore(url="redis://localhost:6379/0")
 ```
 
-不注入这些实现时，`Registry` 和 `core.gateway.ToolGateway` 仍使用原来的内存限流、内存熔断和内存幂等。零配置 `server.ToolGateway` 也不换默认状态。默认测试不连接 Redis；只有环境变量 `MCP_TOOL_HARNESS_REDIS_URL` 有值时才跑真 Redis 集成测试。
+Without these objects, `Registry` and `core.gateway.ToolGateway` keep the in-memory limiter, circuit breaker, and idempotency store. The zero-config `server.ToolGateway` also keeps that default. The default test suite does not connect to Redis. The real Redis test runs only when `MCP_TOOL_HARNESS_REDIS_URL` is set.
 
-## 控制面和数据面
+## Data plane and control plane
 
-库模式和零配置 SDK 不读下面这段配置。两个进程入口共用同一个 SQLite 文件，不要求 Redis、Nacos、Apollo 或 etcd。
+Library mode and the zero-config SDK ignore the block below. The two processes share one SQLite file. They do not require Redis, Nacos, Apollo, or etcd.
 
 ```yaml
 tool_harness:
@@ -105,73 +112,119 @@ tool_harness:
     sqlite_path: ./harness.sqlite3
   snapshot:
     poll_interval_seconds: 30
+  domain: trade
 ```
 
-数据面：
+`domain` is optional. Leave it out and the data plane sees every tool. Set it to `trade`, `payment`, or `risk` to run that domain in its own process.
+
+Data plane:
 
 ```bash
 python -m mcp_tool_harness --role data --config harness.yaml
 ```
 
-它组装 `core.gateway.ToolGateway`，热路径只读内存快照。调用面是 `GET /health`、`GET /tools`、`POST /tools/{name}/invoke`、`POST /mcp`。`name` 可以是 `server_id/tool_name`。本地函数和 stdio MCP 只在这个进程里，远程 MCP 仍由本进程的 `MCPClient` 发出。`GET /console` 继续无鉴权，读本机网关和本机 JSONL。
+It builds `core.gateway.ToolGateway` and serves calls from an in-memory snapshot. The hot path does not read SQLite. Routes are `GET /health`, `GET /tools`, `POST /tools/{name}/invoke`, and `POST /mcp`. `name` may be `server_id/tool_name`. Local functions and stdio MCP servers live only in this process. Remote MCP still leaves through the `MCPClient` created here. `GET /console` stays unauthenticated and reads the local gateway plus local JSONL files.
 
-控制面：
+Control plane:
 
 ```bash
 MCP_TOOL_HARNESS_CONTROL_TOKEN=... python -m mcp_tool_harness.control --config harness.yaml
 ```
 
-读接口和写接口都要 `Authorization: Bearer`。token 只来自环境变量，不会写入审计、日志或错误响应。成功写入把 SQLite revision 加 1。数据面按 `snapshot.poll_interval_seconds`（默认 30 秒）比较 revision，没变就不重载；库暂时读不到时继续用最后一份快照。
+Every read and write requires `Authorization: Bearer`. The token comes only from `MCP_TOOL_HARNESS_CONTROL_TOKEN`. It is not written to the audit sink, logs, or error bodies. A successful write increments the SQLite revision. The data plane compares that revision every `snapshot.poll_interval_seconds` (30 seconds by default) and skips the reload when it has not changed. If the store cannot be read, the data plane keeps the last snapshot.
 
-| 方法 | 路径 | 作用 |
+| Method | Path | Effect |
 | --- | --- | --- |
-| POST | `/servers` | 注册 MCP server |
-| POST | `/servers/{server_id}/enable` | 启用 server |
-| POST | `/servers/{server_id}/disable` | 停用 server，刷新后的数据面不再调用它 |
-| POST | `/tools` | 注册工具；同身份不同 `schema_hash` 返回 409 |
-| POST | `/policies` | 发布策略，并保留上一份策略快照 |
-| POST | `/policies/rollback` | 恢复上一份策略快照，revision 再加 1 |
-| POST | `/approvals` | 创建审批单 |
-| POST | `/approvals/{approval_id}/approve` | 通过。只打开审批门，不代替下游事务 |
-| POST | `/approvals/{approval_id}/reject` | 拒绝。拒绝后的调用结果仍是拒绝 |
-| GET | `/tools`、`/policies`、`/approvals`、`/revision` | 控制台读模型 |
-| GET | `/console` | 控制面只读页面，同样要 Bearer token |
+| POST | `/servers` | Register an MCP server |
+| POST | `/servers/{server_id}/enable` | Enable a server |
+| POST | `/servers/{server_id}/disable` | Disable a server. After refresh, the data plane stops calling it |
+| POST | `/tools` | Register a tool. A different `schema_hash` for the same identity returns 409 |
+| POST | `/tools/{tool_id}/lifecycle` | Move the lifecycle. An illegal move returns 409 and does not call MCP |
+| POST | `/policies` | Publish a policy and keep the previous snapshot |
+| POST | `/policies/rollback` | Restore the previous policy snapshot and increment the revision |
+| POST | `/approvals` | Create an approval task |
+| POST | `/approvals/{approval_id}/approve` | Approve. This opens the gate only. It does not replace the downstream transaction |
+| POST | `/approvals/{approval_id}/reject` | Reject. Later calls stay denied |
+| GET | `/tools`, `/policies`, `/approvals`, `/revision` | Read model for the console |
+| GET | `/console` | Read-only control page. It also requires the bearer token |
 
-## 安装
+## Tool lifecycle
 
-从 GitHub 安装：
+New and historical tools default to `enabled`, so an existing registration stays callable. The state is stored on the tool JSON. Old rows with no field are read as `enabled`.
+
+Allowed moves:
+
+| From | To |
+| --- | --- |
+| `discovered` | `schema_review` |
+| `schema_review` | `policy_bound`, and only when a matching enabled policy already exists |
+| `policy_bound` | `canary` or `enabled` |
+| `canary` | `enabled` or `retired` |
+| `enabled` | `canary` or `retired` |
+| `retired` | `discovered` |
+
+Any other move returns HTTP 409. The `schema_hash` must stay the same. Moving to `canary` records `canary_tenants` and `canary_principals` from the body.
+
+```bash
+curl -X POST http://127.0.0.1:8000/tools/tool_trade_coupon_reserve/lifecycle \
+  -H "Authorization: Bearer $MCP_TOOL_HARNESS_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "to": "canary",
+    "canary_tenants": ["tenant-a"],
+    "canary_principals": ["coupon-agent"]
+  }'
+```
+
+On the data plane:
+
+- `enabled` runs for every authorized caller.
+- `canary` runs only when `tenant_id` or `principal` is in those lists. Anyone else is denied and MCP is not called.
+- Every other state is denied before MCP.
+
+The data plane sees the new state on the next snapshot refresh, not in the middle of the current hot path.
+
+## Business domains
+
+Tag a tool with `metadata.domain`. A data plane configured with `domain: trade` drops tools tagged `payment` or `risk`. A tool with no domain tag remains visible on every data plane. A server is dropped only when every tool it owned was dropped. The control plane keeps one catalog for all three domains. Start one data-plane process per domain. There is no supervisor that launches them.
+
+A call for a tool that this data plane filtered out is a 404. MCP is not called.
+
+## Install
+
+From GitHub:
 
 ```bash
 python -m pip install "git+https://github.com/zengiai/mcp-tool-harness.git"
 ```
 
-从本地源码安装：
+From a local checkout:
 
 ```bash
 python -m pip install .
 ```
 
-如果需要启动 HTTP 服务，再安装可选依赖：
+Install the optional HTTP server dependencies when you want to serve the API:
 
 ```bash
 python -m pip install fastapi uvicorn
 ```
 
-测试 extra 包含 `pytest`、`fastapi` 和 `httpx`。HTTP 服务仍然不进入主依赖，需要时单独安装：
+The test extra includes `pytest`, `fastapi`, and `httpx`. HTTP serving stays out of the main dependency:
 
 ```bash
 python -m pip install ".[test]"
 ```
 
-如果希望使用完整 YAML 语法，可以额外安装 PyYAML；未安装时项目会使用内置的轻量 YAML 子集解析器：
+Install PyYAML if you want full YAML syntax. Without it, the package uses a small built-in subset parser:
 
 ```bash
 python -m pip install pyyaml
 ```
 
-## 快速开始：轻量模式
+## Quick start
 
-轻量模式适合本地验证、单进程工具包装和快速 demo。
+The lightweight gateway fits a local check, a single-process wrapper, or a demo.
 
 ```python
 from mcp_tool_harness.server import ToolGateway
@@ -208,15 +261,15 @@ response = gateway.invoke(
 print(response.result)
 ```
 
-输出：
+Output:
 
 ```python
 {"value": 3}
 ```
 
-## 企业级治理模式
+## Enterprise gateway
 
-治理模式适合把内部工具正式暴露给 Agent。它使用 `Registry` 维护工具和策略，使用 `PolicyAwareSecurity` 做权限与风险控制，使用 `PolicyAwareRateLimiter` 做多维限流，并通过 MCP client 执行真实工具。
+Use `Registry` for tools and policies, `PolicyAwareSecurity` for permission and risk, `PolicyAwareRateLimiter` for multi-dimensional quotas, and an MCP client for the real call.
 
 ```python
 import asyncio
@@ -250,6 +303,7 @@ async def main() -> None:
                 },
                 "required": ["campaign_id", "order_id"],
             },
+            metadata={"domain": "trade"},
         ),
         policy=ToolPolicy(
             server_id="trade-mcp",
@@ -314,11 +368,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-这条链路的事务边界很清晰：Harness 不做跨服务分布式事务，只负责调用前治理和调用结果归一。真正的库存预扣、优惠券核销、支付退款等写操作，仍应由下游业务服务保证本地事务、幂等与补偿。
+Harness does not run a distributed transaction across services. It governs the call and normalizes the result. Inventory reservation, coupon redemption, and payment refund stay inside the downstream service, with that service's own transaction, idempotency, and compensation.
 
-## 动态策略配置
+## Policy files
 
-策略可以从 YAML 加载到 Registry。后续替换为配置中心时，只需要实现同样的 `PolicyConfigSource` 契约。
+Load policies from YAML into a registry. A config service later only has to implement the same `PolicyConfigSource` contract. `PollingYamlConfigSource` calls `apply_to` when the file mtime or content hash changes, and leaves the registry alone when it does not.
 
 ```yaml
 tool_harness:
@@ -360,14 +414,7 @@ tool_harness:
           refill_rate: 0.01
 ```
 
-`global_tool_policy` 会被归一化为 `tool_name: "*"`、无 `server_id` 的
-全局 ToolPolicy。未配置该项时，仍使用 `ToolPolicy` 代码里的静态默认值；
-不会自动生成额外的全局策略。策略不是字段级继承，而是按最具体的一条命中：
-`server_id + tool_name` > `tool_name` > `server_id + "*"` > `global_tool_policy`。
-如果更习惯 MCP 服务语义，`policies` 中也可以用 `mcp_service` 作为
-`server_id` 的别名。
-
-加载并应用：
+`global_tool_policy` becomes a global `ToolPolicy` with `tool_name: "*"` and no `server_id`. If the block is absent, the static defaults on `ToolPolicy` stay in effect. No extra global policy is synthesized. Policies do not inherit field by field. The most specific match wins: `server_id + tool_name`, then `tool_name`, then `server_id + "*"`, then `global_tool_policy`. Inside `policies`, `mcp_service` is an alias for `server_id`.
 
 ```python
 from mcp_tool_harness.config import YamlConfigSource
@@ -379,11 +426,11 @@ source = YamlConfigSource("tool-policy.yaml")
 await source.apply_to(registry)
 ```
 
-策略更新后再次 `apply_to()`，后续调用会使用新策略。`Registry` 默认带 TTL 本地缓存；如果希望测试或管理端立即看见变化，可以把 `cache_ttl_seconds` 设置为 `0`。
+Call `apply_to()` again after a policy change. `Registry` caches with a TTL. Set `cache_ttl_seconds` to `0` when a test or admin path must see the write immediately.
 
-## MCP Server 托管与发现
+## MCP servers
 
-可以在 YAML 中配置多个 MCP Server，并自动发现工具注册到 Registry。
+Declare MCP servers in YAML and register the tools they expose.
 
 ```yaml
 tool_harness:
@@ -421,7 +468,7 @@ gateway = ToolGateway(
 )
 ```
 
-调用多 Server 下的工具时，可以使用 `server_id/tool_name`：
+Address a tool on a specific server as `server_id/tool_name`:
 
 ```python
 result = await gateway.invoke(
@@ -431,17 +478,17 @@ result = await gateway.invoke(
 )
 ```
 
-## 运行时保护策略
+## Runtime protection
 
-### Schema 校验
+### Schema
 
-工具调用进入下游前会先校验 `input_schema`。参数缺失、类型不匹配会在网关内失败，不会打到业务系统。
+`input_schema` is checked before the downstream call. Missing or mistyped arguments fail inside the gateway.
 
-### 多维限流
+### Quotas
 
-`MultiDimensionalRateLimiter` 支持多个维度同时扣减，只有所有维度都通过才会真正消耗 token，避免部分扣减导致状态不一致。
+`MultiDimensionalRateLimiter` charges every dimension together. If one dimension is short, none of them is charged.
 
-支持维度：
+Dimensions:
 
 - `tool`
 - `agent`
@@ -451,7 +498,7 @@ result = await gateway.invoke(
 - `server_tool`
 - `custom`
 
-自定义 key 可以引用上下文和参数：
+A custom key can read the context and the arguments:
 
 ```python
 {
@@ -462,21 +509,26 @@ result = await gateway.invoke(
 }
 ```
 
-### 超时与熔断
+### Timeout and circuit breaker
 
-`ToolPolicy.timeout_ms` 优先级高于 Gateway 默认超时。熔断器只包住下游 MCP 调用，不把本地校验、鉴权、策略失败计入下游健康状态。
+`ToolPolicy.timeout_ms` wins over the gateway default. On the zero-config path, a tool with no timeout uses a 365-day sentinel so the core gateway's 3000 ms default does not apply. A tool-level or gateway-level timeout still wins. The circuit breaker wraps only the downstream MCP call. Schema, auth, and policy failures do not mark the downstream system unhealthy.
 
-### 幂等
+### Idempotency
 
-传入 `idempotency_key` 并配置 `idempotency_store` 后，重复请求会复用已完成结果。内置存储会记录工具名、参数和调用主体的 fingerprint；如果同一个 key 被不同请求数据复用，存储层会返回 `fingerprint_mismatch`，生产接入时应按业务策略拒绝或告警。
+Pass `idempotency_key` and configure `idempotency_store`. A repeated call returns the completed result. The built-in store fingerprints the tool name, arguments, and caller. Reusing one key with different request data returns `fingerprint_mismatch`. Treat that as a rejection or an alert. An empty string is not an explicit key. The core treats it as an automatic key.
 
-### 审批
+### Approval
 
-`risk_level >= l2` 或显式 `require_approval: true` 的工具会返回 `REQUIRE_APPROVAL` 决策。生产中可以通过 `approval_center` 接入企业审批系统；未配置审批中心时，网关默认不放行高风险工具。
+`risk_level` of `l2` or higher, or `require_approval: true`, asks for approval. The gateway does not sleep until `expires_at` or `timeout_ms`.
 
-## 审计与可观测
+- No approval center, or an explicit rejection: status `denied`, error `APPROVAL_REJECTED`. MCP is not called. L2 and above stay denied when no center is configured.
+- Not decided yet: status `pending_approval`, error `APPROVAL_PENDING`. MCP is not called. If `expires_at` is later than this call's timeout budget, the result is still pending. The call does not wait out the budget.
+- The zero-config SDK raises `ApprovalRequiredError`. The HTTP status is 202.
+- Approving a task only opens the gate. The downstream service still owns its transaction.
 
-内置组件包括：
+## Audit and metrics
+
+Built-in pieces:
 
 - `AsyncAuditLogger`
 - `InMemoryAuditSink`
@@ -484,14 +536,7 @@ result = await gateway.invoke(
 - `InMemoryMetrics`
 - `Tracer`
 
-Gateway 支持注入 `audit` 和 `metrics`，调用完成后记录状态、耗时、错误码和上下文。
-如果没有显式注入 `audit`，核心 `ToolGateway` 默认会写 JSON Lines 审计文件
-`logs/tool-audit.jsonl`；可通过环境变量 `MCP_TOOL_HARNESS_AUDIT_LOG_PATH`
-覆盖路径。`ToolPolicy.audit_enabled=false` 会关闭对应工具策略命中的审计写入，
-但不会影响指标记录或工具调用结果。
-如果没有显式注入 `metrics`，核心 `ToolGateway` 默认会写 JSON Lines 指标文件
-`logs/tool-metrics.jsonl`；可通过环境变量 `MCP_TOOL_HARNESS_METRICS_LOG_PATH`
-覆盖路径。
+`ToolGateway` accepts `audit` and `metrics`. After a call it records status, latency, error code, and context. With no explicit `audit`, the core gateway writes `logs/tool-audit.jsonl`. Override the path with `MCP_TOOL_HARNESS_AUDIT_LOG_PATH`. `ToolPolicy.audit_enabled=false` skips the audit write for that policy and does not change metrics or the tool result. With no explicit `metrics`, the core gateway writes `logs/tool-metrics.jsonl`. Override the path with `MCP_TOOL_HARNESS_METRICS_LOG_PATH`.
 
 ```python
 from mcp_tool_harness.core.audit import JsonLinesAuditSink, AsyncAuditLogger
@@ -510,19 +555,19 @@ gateway = ToolGateway(
 )
 ```
 
-建议线上至少关注：
+Watch at least:
 
-- 工具调用 QPS
-- 成功率和错误率
-- P95/P99 延迟
-- 限流命中次数
-- 熔断打开次数
-- 审批拒绝次数
-- 下游 MCP Server 超时次数
+- Tool-call QPS
+- Success and error rate
+- P95 and P99 latency
+- Rate-limit hits
+- Circuit openings
+- Approval denials
+- Downstream MCP timeouts
 
-## 暴露 HTTP 服务
+## HTTP service
 
-创建 `app.py`：
+`app.py`:
 
 ```python
 from mcp_tool_harness.server import ToolGateway, create_app
@@ -541,35 +586,33 @@ gateway.register_tool(
 app = create_app(gateway)
 ```
 
-启动服务：
+Start it:
 
 ```bash
 uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-查看工具列表：
+List tools:
 
 ```bash
 curl http://127.0.0.1:8000/tools
 ```
 
-打开本地控制台：
+Open the local console:
 
 ```text
 http://127.0.0.1:8000/console
 ```
 
-控制台提供 Tool、Chain、Metrics 三个侧边栏页签：
+The console has three sidebar pages:
 
-- Tool：当前实例注册的工具。
-- Chain：从 audit JSONL 聚合出的调用链列表与详情。
-- Metrics：从 metrics JSONL 聚合出的工具调用次数、状态分布和延迟摘要。
+- Tool: tools registered in this process.
+- Chain: call chains aggregated from the audit JSONL.
+- Metrics: call counts, status mix, and latency from the metrics JSONL.
 
-当前控制台不做鉴权，生产环境应只暴露在可信内部网络，或在外层接入统一认证与访问控制。
-控制台前端资源已拆分到 `mcp_tool_harness/server/console/`，后续可以分别维护
-`index.html`、`console.css` 和 `console.js`，不需要在路由代码里修改大段内联页面。
+This console has no authentication. Keep it on a trusted network, or put your own access control in front of it. The page assets live in `mcp_tool_harness/server/console/` as `index.html`, `console.css`, and `console.js`.
 
-HTTP 调用工具：
+Invoke a tool:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/tools/text.echo/invoke \
@@ -581,11 +624,11 @@ curl -X POST http://127.0.0.1:8000/tools/text.echo/invoke \
   }'
 ```
 
-## MCP JSON-RPC 调用
+## MCP JSON-RPC
 
-同一个 HTTP 服务也提供 `/mcp` 入口。
+The same HTTP server exposes `/mcp`.
 
-列出工具：
+List tools:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/mcp \
@@ -597,7 +640,7 @@ curl -X POST http://127.0.0.1:8000/mcp \
   }'
 ```
 
-调用工具：
+Call a tool:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/mcp \
@@ -614,9 +657,9 @@ curl -X POST http://127.0.0.1:8000/mcp \
   }'
 ```
 
-## 框架适配
+## Framework adapters
 
-| 框架 | 模块 |
+| Framework | Module |
 | --- | --- |
 | LangChain | `mcp_tool_harness.adapters.langchain` |
 | LlamaIndex | `mcp_tool_harness.adapters.llamaindex` |
@@ -625,7 +668,7 @@ curl -X POST http://127.0.0.1:8000/mcp \
 | CrewAI | `mcp_tool_harness.adapters.crewai` |
 | Semantic Kernel | `mcp_tool_harness.adapters.semantic_kernel` |
 
-OpenAI Agents SDK 示例：
+OpenAI Agents SDK:
 
 ```python
 from mcp_tool_harness.adapters.openai_agents import (
@@ -648,9 +691,9 @@ tool_schema = to_openai_tool_schema(spec)
 tool = to_openai_agents_tool(harness_client, spec)
 ```
 
-## 使用 DeepSeek 测试工具
+## Try a tool with DeepSeek
 
-先准备一个 gateway：
+Build a gateway:
 
 ```python
 from mcp_tool_harness.agent import create_deepseek_agent
@@ -679,52 +722,53 @@ agent = create_deepseek_agent(
     model="deepseek-chat",
 )
 
-result = agent.run("用工具计算 12 + 30")
+result = agent.run("Use the tool to add 12 and 30")
 print(result.content)
 print([item.to_dict() for item in result.tool_invocations])
 ```
 
-也可以直接使用内置 demo 工具运行命令：
+Or run the built-in demo tools:
 
 ```bash
 export DEEPSEEK_API_KEY="<your-api-key>"
 export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 export DEEPSEEK_MODEL="deepseek-chat"
 
-python -m mcp_tool_harness.agent.deepseek "用工具计算 12 + 30" --show-tool-results
+python -m mcp_tool_harness.agent.deepseek "Use the tool to add 12 and 30" --show-tool-results
 ```
 
-## 常见异常和状态
+## Errors and statuses
 
-轻量 HTTP/SDK 入口常见异常：
+SDK and lightweight HTTP errors:
 
-| 异常 | 触发场景 |
+| Error | When |
 | --- | --- |
-| `ToolNotFoundError` | 工具没有注册 |
-| `ToolInputValidationError` | 参数不满足 `input_schema` |
-| `PermissionDeniedError` | 工具被访问策略拒绝 |
-| `ApprovalRequiredError` | 工具需要审批 |
-| `RateLimitExceededError` | 触发限流 |
-| `CircuitOpenError` | 工具连续失败后熔断打开 |
-| `IdempotencyConflictError` | 同一个幂等 key 被不同请求复用 |
-| `ToolTimeoutError` | 工具执行超时 |
-| `ToolExecutionError` | 工具 handler 抛出异常 |
+| `ToolNotFoundError` | The tool is not registered, or this data plane filtered it out |
+| `ToolInputValidationError` | Arguments do not match `input_schema` |
+| `PermissionDeniedError` | Policy denied the caller, or the lifecycle gate refused the call |
+| `ApprovalRequiredError` | The tool is waiting for approval. HTTP status 202 |
+| `RateLimitExceededError` | A quota was exhausted |
+| `CircuitOpenError` | The circuit is open after repeated downstream failures |
+| `IdempotencyConflictError` | The same idempotency key was reused with different request data |
+| `ToolTimeoutError` | The tool timed out |
+| `ToolExecutionError` | The tool handler raised |
 
-治理网关归一状态：
+Normalized gateway statuses:
 
-| 状态 | 含义 |
+| Status | Meaning |
 | --- | --- |
-| `succeeded` | 工具调用成功 |
-| `failed` | 工具执行失败或下游异常 |
-| `denied` | 策略拒绝或审批拒绝 |
-| `pending_approval` | 等待审批 |
-| `rate_limited` | 命中限流 |
-| `circuit_open` | 熔断打开 |
+| `succeeded` | The call finished |
+| `failed` | The handler or the downstream call failed |
+| `denied` | Policy, approval, canary, or lifecycle denied the call |
+| `pending_approval` | Approval is not decided. MCP was not called |
+| `rate_limited` | A quota rejected the call |
+| `circuit_open` | The circuit breaker is open |
 
-## 生产接入边界
+## Production boundaries
 
-- 默认内存 Registry、限流器、幂等存储适合单进程和测试环境。多实例全局治理需要替换为外部一致存储或集中式服务。
-- Harness 不承担业务分布式事务。写操作工具必须由下游服务保证本地事务、幂等、补偿和对账。
-- 人工审批只提供接口边界和默认安全行为。生产应接入企业审批流，并把审批结果与审计关联。
-- Metrics、audit、trace 组件提供基础实现。线上建议接入 Prometheus、OpenTelemetry、ELK 或企业已有监控链路。
-- 对交易、库存、支付、退款等主链路工具，建议先压测限流阈值和超时策略，再开放给 Agent。
+- The default in-memory registry, limiter, and idempotency store fit one process and tests. Shared governance across instances needs an external store or a central service.
+- Harness does not own the business transaction. Write tools must keep their own local transaction, idempotency, compensation, and reconciliation.
+- Approval exposes the gate and the safe default. Connect it to the company approval flow and tie the decision to the audit record.
+- Metrics, audit, and trace have basic sinks. Send them to Prometheus, OpenTelemetry, ELK, or the stack you already run.
+- Load-test quotas and timeouts for trade, inventory, payment, and refund tools before agents can call them.
+- Run `trade`, `payment`, and `risk` as separate data-plane processes. The package does not start those processes for you.
