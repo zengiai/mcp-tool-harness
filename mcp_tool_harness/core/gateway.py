@@ -7,9 +7,11 @@ import fnmatch
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .audit import create_default_audit_logger
+from .lifecycle import call_block_code, call_block_message
 from .models import (
     DecisionEffect,
     PolicyDecision,
@@ -17,6 +19,7 @@ from .models import (
     ToolCallStatus,
     ToolResult,
     stable_json_hash,
+    utc_now,
 )
 from .registry import ToolNotFoundError as RegistryToolNotFoundError
 from mcp_tool_harness.observability.metrics import create_default_metrics_recorder
@@ -136,10 +139,43 @@ class ToolGateway:
                 )
                 return audit_result
 
+            # 未启用和灰度名单外的调用停在这里，不进入审批，也不打到 MCP。
+            lifecycle_code = call_block_code(tool, context)
+            if lifecycle_code is not None:
+                status = ToolCallStatus.DENIED
+                error_code = lifecycle_code
+                audit_result = ToolResult.rejected(
+                    call_id=context.call_id,
+                    trace_id=context.trace_id,
+                    error_code=error_code,
+                    error_message=call_block_message(lifecycle_code),
+                )
+                return audit_result
+
             # 高风险工具默认走人工审批；没有审批中心时按失败处理，避免误放行写操作。
+            # 还没决定时直接 pending，不 sleep，也不调用 MCP。
             if decision.effect is DecisionEffect.REQUIRE_APPROVAL:
-                approved = await self._request_approval(context, tool, normalized_args, decision)
-                if not approved:
+                gate, approval_id = await self._request_approval(
+                    context,
+                    tool,
+                    normalized_args,
+                    decision,
+                    timeout_ms,
+                )
+                if gate == "pending":
+                    status = ToolCallStatus.PENDING_APPROVAL
+                    error_code = "APPROVAL_PENDING"
+                    audit_result = ToolResult.failed(
+                        call_id=context.call_id,
+                        trace_id=context.trace_id,
+                        error_code=error_code,
+                        error_message="approval is pending",
+                        status=status,
+                    )
+                    if approval_id is not None:
+                        audit_result.metadata["approval_id"] = approval_id
+                    return audit_result
+                if gate != "approved":
                     status = ToolCallStatus.DENIED
                     error_code = "APPROVAL_REJECTED"
                     audit_result = ToolResult.rejected(
@@ -396,16 +432,39 @@ class ToolGateway:
         tool: Any,
         args: Mapping[str, Any],
         decision: PolicyDecision,
-    ) -> bool:
+        timeout_ms: int,
+    ) -> tuple[str, str | None]:
+        """Return ``approved``, ``rejected``, or ``pending`` without waiting.
+
+        A missing center and an explicit false stay rejected. A pending task
+        never sleeps until ``expires_at`` or ``timeout_ms``, and the caller
+        must not execute the tool.
+        """
+
         if self.approval_center is None:
-            return False
+            return "rejected", None
         requester = getattr(self.approval_center, "request_approval", None)
         if requester is None:
-            return False
+            return "rejected", None
         approval_result = await self._maybe_await(requester(context, tool, args, decision))
         if isinstance(approval_result, bool):
-            return approval_result
-        return getattr(approval_result, "approved", False) is True
+            return ("approved" if approval_result else "rejected"), None
+        approved = getattr(approval_result, "approved", False) is True
+        pending = getattr(approval_result, "pending", False) is True
+        approval_id = getattr(approval_result, "approval_id", None)
+        if isinstance(approval_id, str):
+            approval_id = approval_id.strip() or None
+        else:
+            approval_id = None
+        if pending and not approved:
+            expires_at = getattr(approval_result, "expires_at", None)
+            # 截止时间晚于本次预算时，超预算的等待直接变成 pending。预算内也未决定，同样不睡。
+            if _approval_deadline_exceeds_budget(expires_at, timeout_ms):
+                return "pending", approval_id
+            return "pending", approval_id
+        if approved:
+            return "approved", approval_id
+        return "rejected", None
 
     async def _execute_with_protection(
         self,
@@ -889,3 +948,14 @@ class ToolGateway:
         if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
             return dict(kwargs)
         return {key: value for key, value in kwargs.items() if key in parameters}
+
+
+def _approval_deadline_exceeds_budget(expires_at: datetime | None, timeout_ms: int) -> bool:
+    """True when the approval deadline is later than this call's timeout budget."""
+
+    if expires_at is None:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    budget_end = utc_now() + timedelta(milliseconds=timeout_ms)
+    return expires_at.astimezone(timezone.utc) > budget_end

@@ -190,6 +190,40 @@ class ApprovalStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class ToolLifecycle(str, Enum):
+    """Call gate stored on the tool record. Missing values are read as enabled."""
+
+    DISCOVERED = "discovered"
+    SCHEMA_REVIEW = "schema_review"
+    POLICY_BOUND = "policy_bound"
+    CANARY = "canary"
+    ENABLED = "enabled"
+    RETIRED = "retired"
+
+
+BUSINESS_DOMAINS = frozenset({"trade", "payment", "risk"})
+
+
+def parse_tool_lifecycle(value: Any) -> ToolLifecycle:
+    """Read a lifecycle token. None and blank mean the historical enabled default."""
+
+    if isinstance(value, ToolLifecycle):
+        return value
+    if value is None:
+        return ToolLifecycle.ENABLED
+    text = str(value).strip().lower()
+    if not text:
+        return ToolLifecycle.ENABLED
+    if text.startswith("toollifecycle."):
+        text = text.removeprefix("toollifecycle.")
+    for item in ToolLifecycle:
+        if text == item.value or text == item.name.lower():
+            return item
+    raise ValueError(
+        "lifecycle must be one of discovered, schema_review, policy_bound, canary, enabled, retired"
+    )
+
+
 @dataclass(slots=True)
 class ToolServer(JsonModelMixin):
     server_id: str
@@ -227,12 +261,14 @@ class ToolSpec(JsonModelMixin):
     schema_hash: str = ""
     registered_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
+    lifecycle: ToolLifecycle = ToolLifecycle.ENABLED
 
     def __post_init__(self) -> None:
         _require_text(self.name, "name")
         _require_text(self.description, "description")
         _require_text(self.server_id, "server_id")
         _require_text(self.version, "version")
+        self.lifecycle = parse_tool_lifecycle(self.lifecycle)
         self.schema_hash = schema_hash(self.input_schema, self.output_schema)
         if not self.tool_id:
             self.tool_id = _generated_id(
@@ -624,3 +660,21 @@ class ApprovalTask(JsonModelMixin):
         self.status = ApprovalStatus.REJECTED
         self.approver = approver
         self.decided_at = utc_now()
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequestResult:
+    """What an approval center knows right now.
+
+    ``pending`` means nobody has approved or rejected yet. Callers must not
+    wait out ``expires_at`` or run the tool.
+    """
+
+    approved: bool = False
+    pending: bool = False
+    expires_at: datetime | None = None
+    approval_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.approved and self.pending:
+            raise ValueError("an approval result cannot be both approved and pending")

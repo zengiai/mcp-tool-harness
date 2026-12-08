@@ -21,7 +21,9 @@ from mcp_tool_harness.config import HarnessConfig, create_mcp_client, resolve_sq
 from mcp_tool_harness.config.yaml_config import ConfigLoadError
 from mcp_tool_harness.core.audit import create_default_audit_logger
 from mcp_tool_harness.core.gateway import ToolGateway
+from mcp_tool_harness.core.gateway import ToolNotFoundError as GatewayToolNotFoundError
 from mcp_tool_harness.core.models import ToolCallContext, ToolCallStatus
+from mcp_tool_harness.core.registry import ToolNotFoundError as RegistryToolNotFoundError
 from mcp_tool_harness.core.security import PolicyAwareSecurity
 from mcp_tool_harness.mcp import DEFAULT_PROTOCOL_VERSION
 from mcp_tool_harness.runtime.circuit_breaker import CircuitBreakerRegistry
@@ -147,6 +149,7 @@ def build_data_plane(
         store,
         poll_interval_seconds=config.snapshot.poll_interval_seconds,
         clock=clock,
+        domain=config.domain,
     )
     try:
         catalog.load_initial()
@@ -193,11 +196,25 @@ def create_data_app(gateway: ToolGateway, registry: SnapshotRegistry) -> Any:
 
     @app.post("/tools/{tool_name:path}/invoke")
     async def invoke_tool(tool_name: str, body: dict[str, Any]) -> Any:
-        result = await gateway.invoke(
-            tool_name,
-            body.get("arguments") or {},
-            _call_context(tool_name, body),
-        )
+        try:
+            result = await gateway.invoke(
+                tool_name,
+                body.get("arguments") or {},
+                _call_context(tool_name, body),
+            )
+        except (GatewayToolNotFoundError, RegistryToolNotFoundError) as exc:
+            raise HTTPException(  # type: ignore[misc]
+                status_code=404,
+                detail={
+                    "status": "denied",
+                    "tool_name": tool_name,
+                    "result": None,
+                    "error": str(exc),
+                    "error_code": "ToolNotFoundError",
+                    "approval_id": None,
+                    "cached": False,
+                },
+            ) from exc
         payload = _invoke_payload(tool_name, result)
         status_code = _http_status(result)
         if status_code != 200:

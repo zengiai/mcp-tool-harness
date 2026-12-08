@@ -13,8 +13,10 @@ from time import monotonic
 from typing import Any, Callable
 
 from mcp_tool_harness.core.models import (
+    ApprovalRequestResult,
     ApprovalStatus,
     ApprovalTask,
+    BUSINESS_DOMAINS,
     ToolPolicy,
     ToolServer,
     ToolServerStatus,
@@ -63,11 +65,15 @@ class SnapshotCatalog:
         *,
         poll_interval_seconds: float = 30.0,
         clock: Callable[[], float] | None = None,
+        domain: str | None = None,
     ) -> None:
         if poll_interval_seconds < 0:
             raise ValueError("poll_interval_seconds must be zero or positive")
+        if domain is not None and domain not in BUSINESS_DOMAINS:
+            raise ValueError("domain must be trade, payment, or risk")
         self.store = store
         self.poll_interval_seconds = poll_interval_seconds
+        self.domain = domain
         self._clock = clock or monotonic
         self._snapshot: CatalogSnapshot | None = None
         self._loaded_at = 0.0
@@ -141,10 +147,11 @@ class SnapshotCatalog:
             server.server_id: server
             for server in payload["servers"]
         }
+        servers, tools = select_domain_catalog(servers, tuple(payload["tools"]), self.domain)
         return CatalogSnapshot(
             revision=int(payload["revision"]),
             servers=servers,
-            tools=tuple(payload["tools"]),
+            tools=tools,
             policies=tuple(payload["policies"]),
             approvals=tuple(payload["approvals"]),
         )
@@ -231,7 +238,8 @@ class SnapshotApprovalCenter:
     """Open the approval gate from the in-memory approval snapshot.
 
     An approved task only lets the call continue. It does not commit a
-    downstream business transaction. Pending and rejected tasks stay closed.
+    downstream business transaction. A rejected task stays closed. A pending
+    task is not a rejection and must not run the tool.
     """
 
     def __init__(self, catalog: SnapshotCatalog) -> None:
@@ -243,7 +251,7 @@ class SnapshotApprovalCenter:
         tool: Any,
         args: Any,
         decision: Any,
-    ) -> bool:
+    ) -> bool | ApprovalRequestResult:
         del args, decision
         snapshot = self._catalog.current()
         server_id = getattr(tool, "server_id", None) or getattr(context, "server_id", None)
@@ -260,9 +268,52 @@ class SnapshotApprovalCenter:
             if principal is not None and requester != principal:
                 continue
             match = task
-        if match is None or match.status is not ApprovalStatus.APPROVED:
+        if match is None or match.status is ApprovalStatus.REJECTED:
             return False
-        return True
+        if match.status is ApprovalStatus.APPROVED:
+            return True
+        if match.status is ApprovalStatus.PENDING:
+            return ApprovalRequestResult(
+                pending=True,
+                expires_at=match.expires_at,
+                approval_id=match.approval_id,
+            )
+        return False
+
+
+def select_domain_catalog(
+    servers: dict[str, ToolServer],
+    tools: tuple[ToolSpec, ...],
+    domain: str | None,
+) -> tuple[dict[str, ToolServer], tuple[ToolSpec, ...]]:
+    """Keep tools for one business domain.
+
+    A missing ``metadata.domain`` stays visible on every data plane. Tools
+    tagged with another domain are dropped, and a server is dropped only when
+    every tool it had was dropped.
+    """
+
+    if domain is None:
+        return servers, tools
+    kept: list[ToolSpec] = []
+    tools_by_server: dict[str, list[ToolSpec]] = {}
+    for tool in tools:
+        tools_by_server.setdefault(tool.server_id, []).append(tool)
+        marker = tool.metadata.get("domain") if isinstance(tool.metadata, dict) else None
+        if not isinstance(marker, str) or not marker.strip() or marker == domain:
+            kept.append(tool)
+    visible_servers = {tool.server_id for tool in kept}
+    dropped_servers = {
+        server_id
+        for server_id, server_tools in tools_by_server.items()
+        if server_tools and server_id not in visible_servers
+    }
+    kept_servers = {
+        server_id: server
+        for server_id, server in servers.items()
+        if server_id not in dropped_servers
+    }
+    return kept_servers, tuple(kept)
 
 
 def server_is_active(snapshot: CatalogSnapshot, server_id: str | None) -> bool:

@@ -553,6 +553,14 @@ def _policy_specificity(policy: Any, server_id: str | None, tool_name: str) -> i
     return None
 
 
+def policy_matches_tool(policy: Any, *, server_id: str | None, tool_name: str) -> bool:
+    """True when an enabled policy targets this tool the same way the gateway does."""
+
+    if _read(policy, "enabled", True) is not True:
+        return False
+    return _policy_specificity(policy, server_id, tool_name) is not None
+
+
 @dataclass(slots=True)
 class PolicyAwareSecurity:
     """Security adapter that evaluates the latest ToolPolicy records from a registry.
