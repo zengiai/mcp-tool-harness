@@ -133,10 +133,12 @@ def translate_tool_result(
         raise ToolTimeoutError(message or f"tool '{tool_name}' timed out")
     if code == "ToolInputValidationError":
         raise ToolInputValidationError(message or "tool input validation failed")
-    if code == "ApprovalRequiredError":
+    if status is ToolCallStatus.PENDING_APPROVAL or code in {"APPROVAL_PENDING", "ApprovalRequiredError"}:
         approval_id = None
         if approval_ids is not None:
             approval_id = approval_ids.pop(result.request_id, None)
+        if approval_id is None:
+            approval_id = result.metadata.get("approval_id")
         raise ApprovalRequiredError(message or "approval required", approval_id=approval_id)
     if status is ToolCallStatus.DENIED or code in {"PERMISSION_DENIED", "APPROVAL_REJECTED"}:
         raise PermissionDeniedError(message or "permission denied")

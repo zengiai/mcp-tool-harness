@@ -16,7 +16,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
 
-from mcp_tool_harness.core.models import AuthType, ToolPolicy, ToolServer, ToolSpec, stable_json_hash
+from mcp_tool_harness.core.models import (
+    BUSINESS_DOMAINS,
+    AuthType,
+    ToolPolicy,
+    ToolServer,
+    ToolSpec,
+    stable_json_hash,
+)
 from mcp_tool_harness.mcp import MCPClient, discover_tools
 
 
@@ -55,6 +62,7 @@ class HarnessConfig:
     version: str = ""
     state: StateConfig = field(default_factory=StateConfig)
     snapshot: SnapshotConfig = field(default_factory=SnapshotConfig)
+    domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +283,7 @@ def load_yaml_config(text: str) -> HarnessConfig:
         version=str(root.get("version") or stable_json_hash(data)[:16]),
         state=_state_config(root),
         snapshot=_snapshot_config(root),
+        domain=_domain_config(root),
     )
 
 
@@ -432,6 +441,15 @@ def _state_config(root: Mapping[str, Any]) -> StateConfig:
     if not isinstance(path, str) or not path.strip():
         raise ConfigLoadError("state.sqlite_path must be a non-empty string")
     return StateConfig(sqlite_path=path)
+
+
+def _domain_config(root: Mapping[str, Any]) -> str | None:
+    if "domain" not in root or root.get("domain") is None:
+        return None
+    value = root.get("domain")
+    if not isinstance(value, str) or value not in BUSINESS_DOMAINS:
+        raise ConfigLoadError("tool_harness.domain must be trade, payment, or risk")
+    return value
 
 
 def _snapshot_config(root: Mapping[str, Any]) -> SnapshotConfig:

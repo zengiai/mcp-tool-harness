@@ -7,18 +7,22 @@ import hashlib
 import hmac
 import os
 from dataclasses import fields, replace
+from datetime import datetime, timezone
 from html import escape
 from typing import Any, Mapping
 
 from mcp_tool_harness.config import ConfigLoadError, HarnessConfig, resolve_sqlite_path
 from mcp_tool_harness.core.audit import create_default_audit_logger
+from mcp_tool_harness.core.lifecycle import resolve_lifecycle, tool_has_matching_policy, transition_allowed
 from mcp_tool_harness.core.models import (
     ApprovalTask,
     ToolCallContext,
+    ToolLifecycle,
     ToolPolicy,
     ToolServer,
     ToolServerStatus,
     ToolSpec,
+    parse_tool_lifecycle,
     utc_now,
 )
 from mcp_tool_harness.storage.sqlite_store import (
@@ -113,6 +117,41 @@ def create_control_app(
         if existing is not None:
             return {"tool": existing.to_dict(), "revision": catalog.read_revision()}
         saved = await tools.save(spec)
+        return {"tool": saved.to_dict(), "revision": catalog.read_revision()}
+
+    @app.post("/tools/{tool_id}/lifecycle")
+    async def change_lifecycle(tool_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        existing = await tools.get(tool_id)
+        if existing is None:
+            _not_found(f"tool_id {tool_id!r} is not registered")
+        target = _parse(lambda: parse_tool_lifecycle(_required_text(body, "to")))
+        _assert_schema_unchanged(body, existing)
+        current = resolve_lifecycle(existing)
+        if not transition_allowed(current, target):
+            _conflict(
+                "lifecycle_conflict",
+                f"cannot transition lifecycle from {current.value} to {target.value}",
+            )
+        if target is ToolLifecycle.POLICY_BOUND:
+            listed = await policies.list_policies(enabled=True)
+            if not tool_has_matching_policy(listed, existing):
+                _conflict(
+                    "lifecycle_conflict",
+                    "schema_review requires a matching policy before policy_bound",
+                )
+        metadata = dict(existing.metadata)
+        if target is ToolLifecycle.CANARY:
+            metadata["canary_tenants"] = _parse(
+                lambda: _string_list(body.get("canary_tenants", []), "canary_tenants")
+            )
+            metadata["canary_principals"] = _parse(
+                lambda: _string_list(body.get("canary_principals", []), "canary_principals")
+            )
+        updated = replace(existing, lifecycle=target, metadata=metadata, updated_at=utc_now())
+        if updated.schema_hash != existing.schema_hash:
+            _conflict("lifecycle_conflict", "schema_hash must stay unchanged")
+        saved = await tools.save(updated)
+        await _audit_lifecycle(audit_logger, saved, previous=current)
         return {"tool": saved.to_dict(), "revision": catalog.read_revision()}
 
     @app.post("/policies")
@@ -260,6 +299,85 @@ async def _decide(
     return await approvals.save(existing)
 
 
+def _assert_schema_unchanged(body: Mapping[str, Any], tool: ToolSpec) -> None:
+    if "schema_hash" in body and str(body["schema_hash"]) != tool.schema_hash:
+        _conflict("lifecycle_conflict", "schema_hash must stay unchanged")
+    if "input_schema" not in body and "output_schema" not in body:
+        return
+    input_schema = _schema_mapping(body, "input_schema", tool.input_schema)
+    output_schema = _schema_mapping(body, "output_schema", tool.output_schema)
+    probe = replace(tool, input_schema=input_schema, output_schema=output_schema)
+    if probe.schema_hash != tool.schema_hash:
+        _conflict("lifecycle_conflict", "schema_hash must stay unchanged")
+
+
+def _schema_mapping(body: Mapping[str, Any], name: str, current: Mapping[str, Any]) -> dict[str, Any]:
+    if name not in body:
+        return dict(current)
+    value = body[name]
+    if not isinstance(value, Mapping):
+        raise HTTPException(  # type: ignore[misc]
+            status_code=400,
+            detail={"code": "invalid_request", "message": f"{name} must be a mapping"},
+        )
+    return dict(value)
+
+
+def _string_list(value: Any, name: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list of strings")
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{name} must be a list of non-empty strings")
+        items.append(item)
+    return items
+
+
+def _optional_datetime(body: Mapping[str, Any], name: str) -> datetime | None:
+    if name not in body or body.get(name) is None:
+        return None
+    value = body.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be an ISO-8601 timestamp")
+    text = value.strip()
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+async def _audit_lifecycle(audit: Any, tool: ToolSpec, *, previous: ToolLifecycle) -> None:
+    logger = getattr(audit, "log", None)
+    if logger is None:
+        return
+    metadata = {
+        "tool_id": tool.tool_id,
+        "server_id": tool.server_id,
+        "tool_name": tool.name,
+        "from": previous.value,
+        "to": resolve_lifecycle(tool).value,
+        "schema_hash": tool.schema_hash,
+    }
+    await _maybe_await(
+        logger(
+            "tool_lifecycle",
+            actor="control",
+            action="transition",
+            resource=tool.tool_id,
+            outcome="success",
+            metadata=metadata,
+        )
+    )
+
+
 async def _audit_decision(audit: Any, task: ApprovalTask, *, action: str) -> None:
     logger = getattr(audit, "log", None)
     if logger is None:
@@ -338,6 +456,7 @@ def _approval_from_body(body: Mapping[str, Any]) -> ApprovalTask:
         context=context,
         reason=_required_text(body, "reason"),
         requested_by=principal,
+        expires_at=_optional_datetime(body, "expires_at"),
     )
 
 
